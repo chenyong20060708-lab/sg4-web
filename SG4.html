@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover">
@@ -15,7 +15,7 @@
             position:fixed;top:0;left:0;
             -webkit-user-select:none;-webkit-touch-callout:none;
             -webkit-tap-highlight-color:transparent;touch-action:none;}
-  #embed-html,#embed-SG4{width:100vw;height:100vh;touch-action:none;}
+  #embed-html,#embed-SG4{width:100vw;height:100vh;touch-action:none;background:#000;}
   body>div{position:fixed!important;top:0!important;left:0!important;
     width:100vw!important;height:100vh!important;border:0!important;margin:0!important;
     touch-action:none;background:#000!important;pointer-events:none!important;}
@@ -26,21 +26,140 @@
     transform:translate(-50%,-50%);
     width:100vw!important;height:56.25vw!important;max-height:100vh!important;max-width:177.78vh!important;
     touch-action:none;pointer-events:auto !important;background:#000;}
-  #rotate{position:fixed;left:0;top:0;width:100vw;height:100vh;background:#000;color:#e8d7a8;
+
+  #loading{position:fixed;inset:0;background:#080706;color:#e8d7a8;z-index:9999;
+    display:flex;align-items:center;justify-content:center;flex-direction:column;
+    font:15px/1.7 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+    text-align:center;pointer-events:auto!important;padding:24px;box-sizing:border-box;}
+  #loading .t{font-size:26px;font-weight:700;letter-spacing:2px;color:#f5d98a;
+    text-shadow:0 0 22px rgba(255,170,40,.55);margin-bottom:4px;}
+  #loading .t span{color:#ff9a2e;}
+  #loading .sub{font-size:12px;color:#8c7a55;letter-spacing:3px;margin-bottom:26px;}
+  #loading .bar{width:min(72vw,420px);height:7px;border-radius:4px;background:#2a2418;
+    overflow:hidden;box-shadow:inset 0 0 6px #000;}
+  #loading .bar i{display:block;height:100%;width:0%;border-radius:4px;
+    background:linear-gradient(90deg,#b8761f,#ffcf6b,#fff0bd);
+    transition:width .35s ease;box-shadow:0 0 12px rgba(255,190,80,.7);}
+  #loading .st{margin-top:14px;font-size:14px;color:#d8c79a;min-height:22px;}
+  #loading .hint{margin-top:10px;font-size:12px;color:#7d6e4e;line-height:1.7;}
+  #loading #err{display:none;margin-top:16px;max-width:min(88vw,640px);max-height:34vh;
+    overflow:auto;text-align:left;font:11px/1.5 ui-monospace,Menlo,monospace;
+    color:#ff8f8f;background:#1a0d0d;border:1px solid #55282a;border-radius:8px;
+    padding:10px;white-space:pre-wrap;word-break:break-all;}
+  #loading #reload{display:none;margin-top:18px;padding:10px 22px;border-radius:8px;
+    border:1px solid #8a6a2a;background:#2a2113;color:#f0c060;font-size:14px;}
+  #rotate{position:fixed;left:0;top:0;width:100vw;height:100vh;background:#080706;color:#e8d7a8;
     display:none;align-items:center;justify-content:center;flex-direction:column;
-    font:16px/1.6 -apple-system,"PingFang SC",sans-serif;z-index:99;text-align:center;}
-  #rotate b{font-size:20px;display:block;margin-bottom:8px;color:#f0c060;}
-  @media (orientation:portrait) and (max-width:900px){ #rotate{display:flex;} }
+    font:16px/1.7 -apple-system,"PingFang SC",sans-serif;z-index:99999;text-align:center;
+    pointer-events:auto!important;}
+  #rotate b{font-size:22px;display:block;margin-bottom:10px;color:#f0c060;letter-spacing:2px;}
+  @media (orientation:portrait){ #rotate.armed{display:flex;} }
 </style>
 <script>
-window.addEventListener('error', function(ev){ try { console.log('WERR ' + ev.message + ' @ ' + ev.filename + ':' + ev.lineno + ' | ' + (ev.error && ev.error.stack ? ev.error.stack : '')); } catch(e){} });
-document.addEventListener('touchmove', function(e){ if (e.touches.length > 1) e.preventDefault(); }, {passive:false});
-document.addEventListener('gesturestart', function(e){ e.preventDefault(); });
+(function(){
+  var started = Date.now();
+  var overlay = null, bar = null, st = null, errBox = null, reloadBtn = null;
+  var totalGuess = 32 * 1024 * 1024; // cache.html + assets 预估值
+  var done = false;
+
+  function showErr(msg){
+    if (!errBox) return;
+    errBox.style.display = 'block';
+    errBox.textContent = (errBox.textContent ? errBox.textContent + '\n' : '') + msg;
+    if (reloadBtn) reloadBtn.style.display = 'inline-block';
+  }
+  window.addEventListener('error', function(ev){
+    var m = 'WERR ' + ev.message + ' @ ' + ev.filename + ':' + ev.lineno;
+    if (ev.error && ev.error.stack) m += '\n' + ev.error.stack;
+    try { console.log(m); } catch(e){}
+    showErr(m);
+  });
+  window.addEventListener('unhandledrejection', function(ev){
+    showErr('PROMISE ' + (ev.reason && ev.reason.message ? ev.reason.message : String(ev.reason)));
+  });
+
+  function bytesLoaded(){
+    var n = 0;
+    try {
+      var rs = performance.getEntriesByType('resource');
+      for (var i = 0; i < rs.length; i++) {
+        var e = rs[i];
+        n += (e.transferSize || e.encodedBodySize || 0);
+      }
+    } catch(e){}
+    return n;
+  }
+
+  function tick(){
+    if (done) return;
+    var secs = Math.round((Date.now() - started) / 1000);
+    var n = bytesLoaded();
+    var pct = Math.max(2, Math.min(97, Math.round(n / totalGuess * 100)));
+    if (bar) bar.style.width = pct + '%';
+    if (st) {
+      if (secs < 8) st.textContent = '正在加载引擎…';
+      else if (pct < 95) st.textContent = '已下载 ' + (n / 1048576).toFixed(1) + ' MB · ' + secs + ' 秒';
+      else st.textContent = '正在初始化游戏… ' + secs + ' 秒';
+    }
+    if (secs > 45 && reloadBtn) reloadBtn.style.display = 'inline-block';
+    setTimeout(tick, 400);
+  }
+
+  function armRotate(){
+    var r = document.getElementById('rotate');
+    if (!r) return;
+    if (window.innerHeight > window.innerWidth) r.className = 'armed';
+    else r.className = '';
+  }
+
+  function hide(){
+    if (done) return;
+    done = true;
+    if (overlay) { overlay.style.transition = 'opacity .5s'; overlay.style.opacity = '0';
+      setTimeout(function(){ if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay); }, 550); }
+  }
+
+  function watchCanvas(){
+    var cv = document.getElementsByTagName('canvas')[0];
+    if (cv && cv.width > 0 && cv.height > 0) {
+      if (bar) bar.style.width = '100%';
+      if (st) st.textContent = '进入游戏…';
+      setTimeout(hide, 1300);
+      return;
+    }
+    setTimeout(watchCanvas, 250);
+  }
+
+  document.addEventListener('DOMContentLoaded', function(){
+    overlay = document.getElementById('loading');
+    bar = document.getElementById('pb');
+    st = document.getElementById('st');
+    errBox = document.getElementById('err');
+    reloadBtn = document.getElementById('reload');
+    if (reloadBtn) reloadBtn.onclick = function(){ location.reload(); };
+    armRotate();
+    window.addEventListener('resize', armRotate);
+    window.addEventListener('orientationchange', function(){ setTimeout(armRotate, 250); });
+    tick();
+    watchCanvas();
+  });
+  document.addEventListener('touchmove', function(e){ if (e.touches.length > 1) e.preventDefault(); }, {passive:false});
+  document.addEventListener('gesturestart', function(e){ e.preventDefault(); });
+})();
 </script>
 </head>
 <body>
 <div id="embed-html"></div>
-<div id="rotate"><b>请横屏游玩</b>把手机横过来，画面会自动铺满<br>（首次进入如提示加载，等 10~30 秒）</div>
+<div id="loading">
+  <div class="t">三国大时代4 <span>霸王立志</span></div>
+  <div class="sub">SAN GUO DA SHI DAI 4</div>
+  <div class="bar"><i id="pb"></i></div>
+  <div class="st" id="st">正在加载…</div>
+  <div class="hint">首次进入需下载约 30MB 游戏资源<br>Wi-Fi 约 30 秒，5G/4G 约 1–2 分钟，请耐心等待</div>
+  <pre id="err"></pre>
+  <button id="reload">卡住了？点这里重新加载</button>
+</div>
+<div id="rotate" class="armed"><b>请横屏游玩</b>把手机横过来，画面会自动铺满</div>
 <script src="SG4/SG4.nocache.js"></script>
 </body>
 </html>
